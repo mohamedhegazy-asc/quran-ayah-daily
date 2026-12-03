@@ -1,34 +1,44 @@
 # quran-ayah-daily
 
-Makes one short vertical video per day for the next Quran ayah, automatically.
+Fully automatic daily Quran-ayah video, free tools only, no manual steps.
 
-- Ayah text (Uthmani script) and recitation (Minshawi murattal) come from the
-  AlQuran Cloud API (api.alquran.cloud) - never written by an AI.
-- Optional AI (Gemini) writes only the video title, description and hashtags.
-- Backgrounds come from Pixabay clips when `PIXABAY_API_KEY` is set, otherwise an
-  animated gradient is used. The Amiri font is downloaded automatically from the
-  google/fonts repo on each run.
-- Runs daily on GitHub Actions (08:00 Africa/Cairo winter time). The ayah counter
-  lives in `state.json` and is committed back after each scheduled run.
-- The video and metadata are uploaded as build artifacts (kept 14 days).
-- YouTube publishing (`publish.py`) is built but OFF: it runs only when the repo
-  variable `PUBLISH=true` is set, using the OAuth secrets below. Until then
-  nothing is posted anywhere. Note: a Google OAuth app that has not passed
-  Google's audit can only upload videos as private.
+- Every day at **8:00 PM Cairo time** a GitHub Actions run builds one vertical
+  video (1080x1920): consecutive **full ayahs** (never cut mid-ayah, never
+  crossing a surah boundary) so the video lands around 20-25 seconds.
+- Ayah text: [AlQuran Cloud](https://alquran.cloud/) `quran-uthmani` edition
+  (Uthmani script with full tashkeel). Audio: Sheikh Minshawi (murattal),
+  per-ayah files from `cdn.islamic.network`. **Quran text and audio always come
+  from the API verbatim, never from an AI.**
+- AI (Gemini) writes only the YouTube title, description and hashtags.
+- Backgrounds: vertical nature clips from Pixabay (darkened), or animated
+  gradients if `PIXABAY_API_KEY` is not set.
+- The ayah counter lives in `state.json` and walks the whole Quran in order.
 
-## Secrets (Settings > Secrets and variables > Actions)
+## Publishing to YouTube
 
-- `PIXABAY_API_KEY` (optional): nature clip backgrounds
-- `GEMINI_API_KEY` (optional): AI-written title/description/hashtags
-- `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN` (only when publishing):
-  OAuth credentials for the YouTube channel
+Off by default. To enable, set repository **variables** (Settings > Secrets and
+variables > Actions > Variables):
 
-## Variables (Settings > Secrets and variables > Actions)
+- `PUBLISH` = `true`
+- `YT_PRIVACY` = `private` (or `unlisted` / `public`)
 
-- `PUBLISH` = `true` enables the YouTube upload step (anything else keeps it off)
-- `YT_PRIVACY` = `private` (default), `unlisted` or `public`
+Secrets needed: `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`
+(OAuth client for the channel), plus `GEMINI_API_KEY` and `PIXABAY_API_KEY`.
+Note: an unaudited Google OAuth app can only upload as **private**; public
+publishing requires the app to pass Google's verification.
 
-## Manual run
+## Change the daily time
 
-Actions > daily-ayah-video > Run workflow. An optional `ayah` input like `55:27`
-renders a test video without advancing the counter.
+Edit `.github/workflows/daily.yml` -> the two `cron:` lines at the top
+(comments explain the math). GitHub cron is UTC; Cairo is UTC+2 in winter and
+UTC+3 in summer (Egypt DST: last Friday of April to last Thursday of October).
+The month ranges in the cron lines can drift by about an hour for a few days
+around the DST switch weeks.
+
+## Test one ayah without touching the counter
+
+Actions > daily-ayah-video > Run workflow > set `ayah` (e.g. `55:27`).
+The rendered video and metadata appear as run artifacts (kept 14 days).
+
+Files: `pipeline.py` builds the video, `publish.py` uploads to YouTube.
+Generated videos are never committed to this repo.
