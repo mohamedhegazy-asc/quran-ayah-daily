@@ -9,6 +9,7 @@ RECITER = os.environ.get("RECITER", "ar.minshawi")
 OUT = pathlib.Path(os.environ.get("OUT_DIR", "out")); OUT.mkdir(exist_ok=True)
 FONTDIR = str(pathlib.Path(__file__).parent / "fonts")
 LEAD, TAIL, GROUP = 0.8, 1.2, 3
+TARGET_MIN, TARGET_MAX = 20.0, 28.0  # video length: combine full ayahs until >= TARGET_MIN
 W, H = 1080, 1920
 
 FONT_URLS = {
@@ -43,7 +44,7 @@ def fetch_ayah(ref):
     t, a = d[0], d[1]
     return {"text": t["text"], "number": t["number"], "surah": t["surah"]["number"],
             "surah_name": t["surah"]["name"], "surah_en": t["surah"]["englishName"],
-            "ayah": t["numberInSurah"], "audio": a["audio"]}
+            "ayah": t["numberInSurah"], "surah_ayahs": t["surah"]["numberOfAyahs"], "audio": a["audio"]}
 
 def ar_digits(n): return str(n).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
 def letters(w): return max(1, sum(1 for c in w if unicodedata.category(c).startswith("L")))
@@ -54,22 +55,27 @@ def speech_start(mp3):
     m = re.search(r"silence_start: ([\d.]+)\D+?silence_end: ([\d.]+)", log, re.S)
     return float(m.group(2)) if m and float(m.group(1)) < 0.05 and float(m.group(2)) < 0.6 else 0.0
 
-def make_ass(text, ref_line, s0, s1, path):
-    words = text.split()
-    groups = [words[i:i+GROUP] for i in range(0, len(words), GROUP)]
-    if len(groups) > 1 and len(groups[-1]) == 1: groups[-2] += groups.pop()
-    tot = sum(letters(w) for w in words); span = s1 - s0; t = s0; ev = []
-    for g in groups:
-        d = span * sum(letters(w) for w in g) / tot; ev.append((t, t + d, " ".join(g))); t += d
+def make_ass(parts, ref_line, total_span, path):
+    """parts: list of (text, abs_start, span, ayah_number). abs_start/span are seconds in the combined audio."""
     ts = lambda x: f"0:{int((x+LEAD)//60):02d}:{(x+LEAD)%60:05.2f}"
     ass = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 2\n[V4+ Styles]\n"
       "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n"
-      "Style: Ayah,Amiri,185,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,4,3,5,60,60,0,1\n"
+      "Style: Ayah,Amiri,150,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,4,3,5,60,60,0,1\n"
       "Style: Ref,Amiri,64,&H00B8D4F0,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,5,60,60,0,1\n"
       "[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n")
-    for a, b, tx in ev:
-        ass += f"Dialogue: 0,{ts(max(0,a-0.05))},{ts(b+0.05)},Ayah,,0,0,0,,{{\\pos(540,900)\\fad(350,350)}}{tx}\n"
-    ass += f"Dialogue: 0,{ts(0)},{ts(s1)},Ref,,0,0,0,,{{\\pos(540,1230)\\fad(500,500)}}{ref_line}\n"
+    for text, a0, span, ayah_no in parts:
+        words = text.split()
+        groups = [words[i:i+GROUP] for i in range(0, len(words), GROUP)]
+        if len(groups) > 1 and len(groups[-1]) == 1:
+            last_g = groups.pop()  # pop first, THEN extend (subscript is evaluated after the pop)
+            groups[-1] = groups[-1] + last_g
+        groups[-1] = groups[-1] + ["\uFD3F" + ar_digits(ayah_no) + "\uFD3E"]  # ayah end marker
+        tot = sum(letters(w) for w in words); t = a0
+        for g in groups:
+            d = span * sum(letters(w) for w in g) / tot
+            ass += f"Dialogue: 0,{ts(max(0,t-0.05))},{ts(t+d+0.05)},Ayah,,0,0,0,,{{\\pos(540,900)\\fad(350,350)}}" + " ".join(g) + "\n"
+            t += d
+    ass += f"Dialogue: 0,{ts(0)},{ts(total_span)},Ref,,0,0,0,,{{\\pos(540,1290)\\fad(500,500)}}{ref_line}\n"
     open(path, "w", encoding="utf-8").write(ass)
 
 def background_clips(total):
@@ -91,11 +97,29 @@ def background_clips(total):
         if len(clips) == 2: break
     return clips
 
-def render(info, audio, out):
-    dur = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", audio]))
-    s0 = speech_start(audio); total = LEAD + dur + TAIL; half = total / 2
-    ref_line = f"﴿{ar_digits(info['ayah'])}﴾ {info['surah_name']}"
-    make_ass(info["text"], ref_line, s0, dur, "auto.ass")
+def render(parts, audio_files, combined, out):
+    """parts: list of (info, dur, s0); audio_files: per-ayah mp3 paths. Concat, then render."""
+    if len(audio_files) > 1:
+        ins = []
+        for f in audio_files: ins += ["-i", f]
+        fc_in = "".join(f"[{i}:a]" for i in range(len(audio_files)))
+        run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *ins,
+             "-filter_complex", f"{fc_in}concat=n={len(audio_files)}:v=0:a=1[a]",
+             "-map", "[a]", "-c:a", "libmp3lame", "-q:a", "3", combined])
+    else:
+        combined = audio_files[0]
+    dur = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", combined]))
+    total = LEAD + dur + TAIL; half = total / 2
+    # absolute timing per ayah: file j starts at sum of previous durations; speech starts s0 into it
+    timed, off = [], 0.0
+    for info, d, s0 in parts:
+        timed.append((info["text"], off + s0, d - s0, info["ayah"])); off += d
+    first, last = parts[0][0], parts[-1][0]
+    if first["number"] == last["number"]:
+        ref_line = f"\uFD3F{ar_digits(first['ayah'])}\uFD3E {first['surah_name']}"
+    else:
+        ref_line = f"{first['surah_name']} \uFD3F{ar_digits(first['ayah'])}-{ar_digits(last['ayah'])}\uFD3E"
+    make_ass(timed, ref_line, dur, "auto.ass")
     clips = background_clips(total)
     inputs, fc = [], ""
     seg = half + 1.5
@@ -112,20 +136,24 @@ def render(info, audio, out):
     fc += (f"[a0][a1]xfade=transition=fade:duration=2:offset={half-1}[bg];"
            f"[bg]vignette=PI/2.4,eq=brightness=-0.04[d];[d]subtitles=auto.ass:fontsdir={FONTDIR}[v];"
            f"[{2}:a]adelay={int(LEAD*1000)}|{int(LEAD*1000)},apad=pad_dur={TAIL+1},afade=t=out:st={total-0.8}:d=0.8[a]")
-    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs, "-i", audio, "-filter_complex", fc,
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *inputs, "-i", combined, "-filter_complex", fc,
          "-map", "[v]", "-map", "[a]", "-t", f"{total}", "-r", "30", "-c:v", "libx264", "-crf", "21",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)])
     return {"duration": total, "background": "pixabay" if clips else "gradient"}
 
-def ai_meta(info):
-    ref = f"سورة {info['surah_name'].replace('سُورَةُ','').strip()} آية {info['ayah']}"
+def ai_meta(group):
+    first, last = group[0], group[-1]
+    if first["number"] == last["number"]:
+        ref = f"سورة {first['surah_name'].replace('سُورَةُ','').strip()} آية {first['ayah']}"
+    else:
+        ref = f"سورة {first['surah_name'].replace('سُورَةُ','').strip()} الآيات {first['ayah']}-{last['ayah']}"
     fallback = {"title": f"{ref} | تلاوة خاشعة", "description": f"{ref}\nتلاوة بصوت الشيخ المنشاوي.",
                 "hashtags": ["#قرآن", "#القرآن_الكريم", "#تلاوة", "#المنشاوي", "#shorts", "#quran"]}
     key = os.environ.get("GEMINI_API_KEY")
     if not key: return fallback, "template (no AI key)"
-    prompt = ("اكتب بيانات فيديو قصير لتلاوة آية. المطلوب فقط JSON بهذه المفاتيح: title (عنوان عربي جذاب أقل من 60 حرفا)، "
-              "description (جملتان قصيرتان بأسلوب هادئ بدون تفسير ولا أحاديث ولا فتاوى ولا ترجمة للآية)، hashtags (8 وسوم عربية وإنجليزية). "
-              "لا تعد كتابة نص الآية ولا تغيره. المرجع: " + ref)
+    prompt = ("اكتب بيانات فيديو قصير لتلاوة آيات قرآنية. المطلوب فقط JSON بهذه المفاتيح: title (عنوان عربي جذاب أقل من 60 حرفا)، "
+              "description (جملتان قصيرتان بأسلوب هادئ بدون تفسير ولا أحاديث ولا فتاوى ولا ترجمة للآيات)، hashtags (8 وسوم عربية وإنجليزية). "
+              "لا تعد كتابة نص الآيات ولا تغيره. المرجع: " + ref)
     try:
         base = "https://generativelanguage.googleapis.com/v1beta"
         models = json.loads(get(f"{base}/models?key={key}"))["models"]
@@ -140,23 +168,49 @@ def ai_meta(info):
     except Exception as e:
         print("AI step failed, using template:", e); return fallback, "template (AI error)"
 
+def pick_group(ref):
+    """Fetch consecutive full ayahs (never cut mid-ayah, never cross a surah boundary)
+    until the combined audio is at least TARGET_MIN seconds."""
+    group, audio_files, parts, total = [], [], [], 0.0
+    while True:
+        info = fetch_ayah(ref)
+        f = OUT / f"ayah_{info['number']}.mp3"; open(f, "wb").write(get(info["audio"]))
+        d = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)]))
+        s0 = speech_start(str(f))
+        group.append(info); audio_files.append(str(f)); parts.append((info, d, s0)); total += d
+        if total >= TARGET_MIN or info["ayah"] >= info["surah_ayahs"]:
+            break
+        nxt = info["number"] + 1
+        # avoid overshooting far past TARGET_MAX when we already have a decent length
+        if total >= 15:
+            nd = json.loads(get(f"{API}/ayah/{nxt}/{RECITER}"))["data"]
+            af = nd.get("audio") or (nd.get("audioSecondary") or [None])[0]
+            if af:
+                import io, contextlib
+                p = OUT / "peek.mp3"; open(p, "wb").write(get(af))
+                ndur = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)]))
+                if total + ndur > TARGET_MAX: break
+        ref = str(nxt)
+    return group, audio_files, parts, total
+
 def main():
     ensure_fonts()
     ref, advance, state = pick_ayah()
-    info = fetch_ayah(ref)
-    audio = OUT / "ayah.mp3"; open(audio, "wb").write(get(info["audio"]))
+    group, audio_files, parts, speech_total = pick_group(ref)
+    combined = str(OUT / "combined.mp3")
     video = OUT / "video.mp4"
-    r = render(info, str(audio), video)
-    meta, how = ai_meta(info)
+    r = render(parts, audio_files, combined, video)
+    meta, how = ai_meta(group)
+    first, last = group[0], group[-1]
     # description: reference line is code-generated; Quran text is inserted verbatim from the API
-    meta["description"] = f"﴿{info['text']}﴾\n[{info['surah_name']}: {info['ayah']}]\n\n" + meta["description"] + \
+    body = " ".join(f"{g['text']} \uFD3F{ar_digits(g['ayah'])}\uFD3E" for g in group)
+    loc = f"{first['ayah']}" if first["number"] == last["number"] else f"{first['ayah']}-{last['ayah']}"
+    meta["description"] = f"{body}\n[{first['surah_name']}: {loc}]\n\n" + meta["description"] + \
         "\n\nالنص: AlQuran Cloud (api.alquran.cloud) | التلاوة: محمد صديق المنشاوي (مرتل)\n" + " ".join(meta["hashtags"])
-    json.dump({"ayah": info, "render": r, "meta": meta, "meta_source": how}, open(OUT / "meta.json", "w"), ensure_ascii=False, indent=2)
-    if os.environ.get("PUBLISH", "false").lower() == "true":
-        print("PUBLISH=true but publishing is not implemented/approved; skipping.")
+    json.dump({"ayahs": group, "render": r, "meta": meta, "meta_source": how}, open(OUT / "meta.json", "w"), ensure_ascii=False, indent=2)
     if advance:
-        state["next"] = 1 if info["number"] >= 6236 else info["number"] + 1
+        state["next"] = 1 if last["number"] >= 6236 else last["number"] + 1
         json.dump(state, open("state.json", "w"))
-    print(json.dumps({"ref": ref, "how": how, **r}, ensure_ascii=False))
+    print(json.dumps({"ref": ref, "ayahs": len(group), "how": how, **r}, ensure_ascii=False))
 
 if __name__ == "__main__": main()
