@@ -1,7 +1,14 @@
 name: daily-ayah-video
 on:
   schedule:
-    - cron: "0 6 * * *"   # 06:00 UTC = 08:00 Cairo (winter), change as needed
+    # === DAILY TIME: 8:00 PM Cairo ===
+    # GitHub cron is UTC. Egypt is UTC+2 in winter and UTC+3 during daylight
+    # saving (last Friday of April to last Thursday of October), so there are
+    # two lines. To change the time, edit these two lines:
+    #   winter line: UTC = Cairo time minus 2 hours (months Nov-Mar)
+    #   summer line: UTC = Cairo time minus 3 hours (months Apr-Oct)
+    - cron: "0 18 * 11,12,1,2,3 *"   # Nov-Mar: 18:00 UTC = 8:00 PM Cairo
+    - cron: "0 17 * 4-10 *"          # Apr-Oct: 17:00 UTC = 8:00 PM Cairo (DST)
   workflow_dispatch:
     inputs:
       ayah:
