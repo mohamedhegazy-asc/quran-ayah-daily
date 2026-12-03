@@ -25,7 +25,16 @@ def access_token():
          "refresh_token": os.environ["YT_REFRESH_TOKEN"],
          "grant_type": "refresh_token"}
     _, body, _ = post("https://oauth2.googleapis.com/token", d)
-    return json.loads(body)["access_token"]
+    tok = json.loads(body)["access_token"]
+    try:
+        with urllib.request.urlopen(
+                "https://oauth2.googleapis.com/tokeninfo?access_token=" + tok,
+                timeout=30) as r:
+            info = json.loads(r.read())
+        print("token scope:", info.get("scope"), "| aud:", info.get("aud", "")[:12] + "...")
+    except Exception as ex:
+        print("tokeninfo check failed:", ex)
+    return tok
 
 def main():
     if os.environ.get("PUBLISH", "false").lower() != "true":
@@ -46,8 +55,11 @@ def main():
         headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json; charset=UTF-8",
                  "X-Upload-Content-Type": "video/mp4",
                  "X-Upload-Content-Length": str(video.stat().st_size)})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        upload_url = r.headers["Location"]
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            upload_url = r.headers["Location"]
+    except urllib.error.HTTPError as e:
+        print("init failed:", e.code, e.read().decode()[:800]); sys.exit(1)
     data = video.read_bytes()
     req = urllib.request.Request(upload_url, data=data, method="PUT",
                                  headers={"Content-Type": "video/mp4", "Content-Length": str(len(data))})
