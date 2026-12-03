@@ -30,7 +30,8 @@ def access_token():
 def main():
     if os.environ.get("PUBLISH", "false").lower() != "true":
         print("publishing disabled (PUBLISH is not true)"); return
-    meta = json.load(open(OUT / "meta.json"))
+    j = json.load(open(OUT / "meta.json"))
+    meta = j.get("meta", j)  # pipeline writes {meta: {...}, ...}
     video = OUT / "video.mp4"
     tok = access_token()
     tags = [t.lstrip("#") for t in meta.get("hashtags", [])][:15]
