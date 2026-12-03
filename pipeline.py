@@ -69,7 +69,8 @@ def make_ass(parts, ref_line, total_span, path):
         if len(groups) > 1 and len(groups[-1]) == 1:
             last_g = groups.pop()  # pop first, THEN extend (subscript is evaluated after the pop)
             groups[-1] = groups[-1] + last_g
-        groups[-1] = groups[-1] + ["\uFD3F" + ar_digits(ayah_no) + "\uFD3E"]  # ayah end marker
+        # ayah end marker, wrapped in RTL isolate so FriBidi keeps brackets+digits together
+        groups[-1] = groups[-1] + ["\u2067\uFD3F" + ar_digits(ayah_no) + "\uFD3E\u2069"]
         tot = sum(letters(w) for w in words); t = a0
         for g in groups:
             d = span * sum(letters(w) for w in g) / tot
@@ -115,10 +116,11 @@ def render(parts, audio_files, combined, out):
     for info, d, s0 in parts:
         timed.append((info["text"], off + s0, d - s0, info["ayah"])); off += d
     first, last = parts[0][0], parts[-1][0]
+    # ref line: LRI around the digits keeps the range order and glues the ornate brackets
     if first["number"] == last["number"]:
-        ref_line = f"\uFD3F{ar_digits(first['ayah'])}\uFD3E {first['surah_name']}"
+        ref_line = f"{first['surah_name']} \uFD3F\u2066{ar_digits(first['ayah'])}\u2069\uFD3E"
     else:
-        ref_line = f"{first['surah_name']} \uFD3F{ar_digits(first['ayah'])}-{ar_digits(last['ayah'])}\uFD3E"
+        ref_line = f"{first['surah_name']} \uFD3F\u2066{ar_digits(first['ayah'])}-{ar_digits(last['ayah'])}\u2069\uFD3E"
     make_ass(timed, ref_line, dur, "auto.ass")
     clips = background_clips(total)
     inputs, fc = [], ""
